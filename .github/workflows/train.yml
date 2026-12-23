@@ -1,0 +1,231 @@
+# 부르는 말 분류기 학습 — 손으로만(Actions 탭 → wake-train → Run workflow).
+#   openWakeWord 방식: Google speech_embedding(창 775ms · 걸음 80ms · 96차원) 16칸 위에 작은 분류기 하나를
+#     합성한 부르는 말(MeloTTS 한국어 · melo_ov = + OpenVoice V2 로 Zeroth 화자 음색 · voxcpm2 = 목소리 복제) + 잡음 · 울림 증강 + negative(한국어 낭독 · MUSAN 말 · 음악 · 잡음 · 헷갈릴 말)로 학습.
+#   대본 = kws/(make_embedding → fetch_data → tts → features → train → export_tflite → evaluate) · 값 근거 = 각 대본 머리(openWakeWord 파일:줄).
+#   러너 = ubuntu-latest → 디스크 비움 + 스왑 12GB(VoxCPM2 는 float32 로 지은 뒤 bf16 으로 바꿈 = 한때 9GB 넘음).
+#   artifact(1일 · 5MB 밑) = kws.tflite · info.json(입력 꼴 · 문턱 표 · 자료 · 라이선스 · 수 · 시간) · eval.md · eval.json — 합성 소리 · 받은 자료 0.
+#   받은 자료 캐시: fetch_data 가 받는 「풀」(Zeroth 한국어 학습 12 · 검증 1.7 · 평가 화자 있는 만큼 + MUSAN 허용 파일 전부(음악 가운데 90초 · 잡음 · 말 60초) + RIR)
+#     = neg_hours · eval_hours 와 무관 → 열쇠 = sources.json · fetch_data.py 해시 + n_voices 만(neg_hours 를 바꿔도 다시 안 받음 · 몫은 features 가 neg_select 로 풀 안에서 고름).
+#     풀 크기 ≈ 5GB · 되살린 것이 모자라면(--check-cache 1) 지우고 받음. 받기는 합성과 같이 돌리지 않고 차례로 · 받자마자 캐시 저장(합성이 죽어도 남음).
+#   합성 캐시: 열쇠 = tts.py --fingerprint(tts.py · texts.json 해시 + 엔진 · n_pos · 참조 목소리 바이트) → 같으면 합성 venv · 합성을 건너뜀.
+#     한도에 걸린 판 · 음색 바꿈이 떨어진 판은 저장 안 함(--check-cache).
+#   캐시 = GitHub 저장소 몫 10GB 안(넘으면 오래된 것부터 GitHub 가 지움) · 7일 안 쓰면 지움.
+#   tts=melo_ov = MeloTTS 한국어 + OpenVoice V2 음색 바꿈 → Zeroth 참조 화자 음색(학습 · 검증 · 평가 화자 안 섞임).
+#     OpenVoice 설치 · 무게 받기가 안 되면 melo 단독으로 떨어져 끝까지 감(tts.json engine_used · fallback).
+name: wake-train
+on:
+  workflow_dispatch:
+    inputs:
+      n_pos:
+        description: '학습 양성 수(검증 = /10 · 평가 = /5 · 헷갈릴 말도 같은 수) — 시험 300 · openWakeWord 권함 2만+'
+        type: string
+        default: '300'
+      n_voices:
+        description: '학습 목소리 수(Zeroth 학습 화자 · 복제 참조) — 평가 = Zeroth 평가 화자 10명(따로)'
+        type: string
+        default: '20'
+      steps:
+        description: '학습 걸음(1차 · 2 · 3차 = 1/10 씩 더) — openWakeWord 노트 예 10000'
+        type: string
+        default: '10000'
+      tts:
+        description: '합성 엔진 — melo(MIT · 화자 1 · 기본) | melo_ov(melo + OpenVoice V2 음색 바꿈 · MIT · 참조 화자 음색 · 안 되면 melo 로 떨어짐) | voxcpm2(Apache-2.0 · 느림 · 기억 많이 씀)'
+        type: choice
+        options: [melo, melo_ov, voxcpm2]
+        default: melo
+      neg_hours:
+        description: '학습 negative 시간(한국어 25 · MUSAN 말 10 · 음악 35 · 잡음 30 % · 풀 안에서 고름 · 모자란 음악 · 잡음은 변형으로 3배까지) — 검증 = 1/7 따로 · 바꿔도 자료 캐시 그대로'
+        type: string
+        default: '2'
+      eval_hours:
+        description: '평가 negative 시간(한국어 40 · 나머지 20 % · 있는 만큼) — 바꿔도 자료 캐시 그대로'
+        type: string
+        default: '4'
+      max_neg_weight:
+        description: 'negative 무게 끝값(openWakeWord 1500 · 2 · 3차에 ×2) — 무너짐(train.json collapsed)이면 낮춰 다시'
+        type: string
+        default: '1500'
+      tts_budget_min:
+        description: '합성 시간 한도(분) — 넘으면 그때까지 만든 것으로 이어 감(묶음 비 유지 · 그 판은 합성 캐시 안 함)'
+        type: string
+        default: '200'
+      hard_neg:
+        description: 'hard negative 뽑기(헛깬 학습 창을 다시 넣음 · openWakeWord 에 없음) — off = openWakeWord 그대로'
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
+permissions:
+  contents: read
+concurrency:
+  group: wake-train
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      WAKE_INPUTS: ${{ toJSON(inputs) }}
+      PIP_NO_CACHE_DIR: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 러너 준비(디스크 비움 · 스왑 · CPU 표시)
+        run: |
+          date -u
+          echo "W=$RUNNER_TEMP/wake" >> "$GITHUB_ENV"
+          df -h / "$RUNNER_TEMP"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo fallocate -l 12G /swap-wake && sudo chmod 600 /swap-wake && sudo mkswap /swap-wake >/dev/null && sudo swapon /swap-wake
+          free -g; df -h /
+          nproc; lscpu | grep -E 'Model name|^CPU\(s\)'
+          echo "bf16/amx flags: $(grep -o -w -E 'avx512_bf16|amx_bf16|amx_tile|avx512f|avx2' /proc/cpuinfo | sort -u | tr '\n' ' ')"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 임베딩 모델(공개 원본 받음 → TFLite · 해시 맞댐)
+        env:
+          TFHUB_CACHE_DIR: ${{ runner.temp }}/tfhub
+        run: |
+          python -m venv "$RUNNER_TEMP/ve"
+          "$RUNNER_TEMP/ve/bin/pip" install -q 'tensorflow-cpu==2.15.1' 'numpy<2'
+          "$RUNNER_TEMP/ve/bin/pip" install -q --no-deps 'tensorflow_hub==0.16.1'
+          "$RUNNER_TEMP/ve/bin/python" kws/make_embedding.py --out assets
+          ls -l assets/speech_embedding.tflite
+          sha256sum assets/speech_embedding.tflite
+          rm -rf "$RUNNER_TEMP/ve" "$RUNNER_TEMP/tfhub"
+      - name: 학습 venv(torch 2.5.1 CPU · 증강 · LiteRT 1.4.0)
+        run: |
+          python -m venv "$RUNNER_TEMP/vt"
+          "$RUNNER_TEMP/vt/bin/pip" install -q torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          "$RUNNER_TEMP/vt/bin/pip" install -q 'numpy<2' 'torch-audiomentations==0.11.0' 'audiomentations==0.33.0' soundfile scipy 'ai-edge-litert==1.4.0'
+          "$RUNNER_TEMP/vt/bin/pip" list 2>/dev/null | grep -i -E '^(torch|torchaudio|numpy|audiomentations|torch-audiomentations|ai-edge-litert|scipy|soundfile) '
+      - name: 받은 자료 캐시 찾기(풀 · neg_hours 와 무관)
+        id: dcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/wake/data
+          key: wake-data-v2-${{ hashFiles('kws/sources.json', 'kws/fetch_data.py') }}-nv${{ inputs.n_voices }}
+      - name: 캐시 확인(모자라면 지우고 받음)
+        run: |
+          mkdir -p "$W"
+          rc=1
+          if [ "${{ steps.dcache.outputs.cache-hit }}" = true ]; then
+            "$RUNNER_TEMP/vt/bin/python" kws/fetch_data.py --work "$W" --check-cache && rc=0 || rc=$?
+          fi
+          if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then
+            echo "WAKE_DATA_CACHE=hit" >> "$GITHUB_ENV"; du -sh "$W/data"
+          else
+            echo "WAKE_DATA_CACHE=miss" >> "$GITHUB_ENV"; rm -rf "$W/data"
+          fi
+      - name: 자료 받기(Zeroth → MUSAN → RIR 차례로 · 합성과 따로 · 캐시 없을 때만)
+        id: fetch
+        if: env.WAKE_DATA_CACHE != 'hit'
+        run: |
+          "$RUNNER_TEMP/vt/bin/python" kws/fetch_data.py --work "$W" --n-voices "${{ inputs.n_voices }}"
+          ls "$W/data/refs"/*/ | head -50
+          rc=0; "$RUNNER_TEMP/vt/bin/python" kws/fetch_data.py --work "$W" --check-cache || rc=$?
+          du -sh "$W/data"; free -m; df -h /
+          test "$rc" != 1
+          echo "save=$([ "$rc" = 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - name: 받은 자료 캐시 저장(풀 · 받자마자 = 합성이 죽어도 남음)
+        if: ${{ env.WAKE_DATA_CACHE != 'hit' && steps.fetch.outputs.save == 'yes' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/wake/data
+          key: ${{ steps.dcache.outputs.cache-primary-key }}
+      - name: 합성 지문(캐시 열쇠)
+        id: tfp
+        run: echo "fp=$("$RUNNER_TEMP/vt/bin/python" kws/tts.py --work "$W" --engine "${{ inputs.tts }}" --n-pos "${{ inputs.n_pos }}" --fingerprint)" >> "$GITHUB_OUTPUT"
+      - name: 합성 캐시 찾기
+        id: tcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/wake/tts
+          key: wake-tts-v1-${{ inputs.tts }}-${{ steps.tfp.outputs.fp }}
+      - name: 합성 캐시 확인
+        run: |
+          if [ "${{ steps.tcache.outputs.cache-hit }}" = true ] && "$RUNNER_TEMP/vt/bin/python" kws/tts.py --work "$W" --engine "${{ inputs.tts }}" --n-pos "${{ inputs.n_pos }}" --check-cache; then
+            echo "WAKE_TTS_CACHE=hit" >> "$GITHUB_ENV"; du -sh "$W/tts"
+          else
+            echo "WAKE_TTS_CACHE=miss" >> "$GITHUB_ENV"; rm -rf "$W/tts"
+          fi
+      - name: 합성 venv(${{ inputs.tts }} · 합성 캐시 없을 때만)
+        if: env.WAKE_TTS_CACHE != 'hit'
+        env:
+          TTS: ${{ inputs.tts }}
+        run: |
+          python -m venv "$RUNNER_TEMP/vs"
+          "$RUNNER_TEMP/vs/bin/pip" install -q torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          if [ "$TTS" = voxcpm2 ]; then
+            "$RUNNER_TEMP/vs/bin/pip" install -q 'voxcpm==2.0.3' scipy soundfile
+          else
+            "$RUNNER_TEMP/vs/bin/pip" install -q 'git+https://github.com/myshell-ai/MeloTTS.git@209145371cff8fc3bd60d7be902ea69cbdb7965a' scipy soundfile
+            "$RUNNER_TEMP/vs/bin/python" -m unidic download
+          fi
+          if [ "$TTS" = melo_ov ]; then
+            # OpenVoice 코드만(--no-deps: setup.py 가 numpy==1.22 · gradio 따위를 묶어 둠 · 음색 바꿈은 torch · numpy · huggingface_hub(melo 가 깖)만 씀)
+            # 실패해도 이 단계는 안 멈춤 → tts.py 가 openvoice 를 못 올리면 melo 단독(tts.json fallback)
+            "$RUNNER_TEMP/vs/bin/pip" install -q --no-deps 'git+https://github.com/myshell-ai/OpenVoice.git' \
+              && "$RUNNER_TEMP/vs/bin/python" -c 'import openvoice.models, openvoice.utils; print("openvoice ok")' \
+              || echo "::warning::OpenVoice 설치 실패 — melo 단독으로 떨어져 이어 감"
+          fi
+          "$RUNNER_TEMP/vs/bin/pip" list 2>/dev/null | grep -i -E '^(torch|torchaudio|voxcpm|melotts|myshell-openvoice|huggingface.hub|transformers|numpy) ' || true
+          df -h /
+      - name: 합성(양성 · 헷갈릴 말 · 표본마다 초 기록 · 합성 캐시 없을 때만)
+        id: synth
+        if: env.WAKE_TTS_CACHE != 'hit'
+        env:
+          HF_HOME: ${{ runner.temp }}/hf
+          TTS: ${{ inputs.tts }}
+        run: |
+          "$RUNNER_TEMP/vs/bin/python" kws/tts.py --work "$W" --engine "$TTS" --n-pos "${{ inputs.n_pos }}" --budget-min "${{ inputs.tts_budget_min }}" --threads "$(nproc)"
+          cat "$W/tts/tts.json"
+          free -m; df -h /
+          rc=0; "$RUNNER_TEMP/vt/bin/python" kws/tts.py --work "$W" --engine "$TTS" --n-pos "${{ inputs.n_pos }}" --check-cache || rc=$?
+          echo "save=$([ "$rc" = 0 ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+          du -sh "$W/tts"
+      - name: 합성 캐시 저장(다 만든 판 · 떨어짐 0 만)
+        if: ${{ env.WAKE_TTS_CACHE != 'hit' && steps.synth.outputs.save == 'yes' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/wake/tts
+          key: ${{ steps.tcache.outputs.cache-primary-key }}
+      - name: 합성 모델 · venv 지움(디스크)
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/hf" "$RUNNER_TEMP/vs"; df -h /
+      - name: 증강 + 임베딩(speech_embedding.tflite)
+        run: |
+          "$RUNNER_TEMP/vt/bin/python" kws/features.py --work "$W" --jobs "$(nproc)" --neg-hours "${{ inputs.neg_hours }}" --eval-hours "${{ inputs.eval_hours }}"
+          cat "$W/negsel/plan.json"; free -m; df -h /
+      - name: 학습(openWakeWord auto_train 꼴)
+        run: |
+          "$RUNNER_TEMP/vt/bin/python" kws/train.py --work "$W" --steps "${{ inputs.steps }}" --max-negative-weight "${{ inputs.max_neg_weight }}" \
+            --hard-neg "$([ '${{ inputs.hard_neg }}' = off ] && echo 0 || echo 1)"
+          cat "$W/train.json"
+      - name: TFLite 내보냄(tensorflow-cpu 2.15.1 · 기본 연산만)
+        run: |
+          python -m venv "$RUNNER_TEMP/vf"
+          "$RUNNER_TEMP/vf/bin/pip" install -q 'tensorflow-cpu==2.15.1' 'numpy<2'
+          "$RUNNER_TEMP/vf/bin/python" kws/export_tflite.py --work "$W"
+      - name: 평가(LiteRT 1.4.0 · 문턱 표)
+        run: |
+          "$RUNNER_TEMP/vt/bin/python" kws/evaluate.py --work "$W"
+          cat "$W/out/eval.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: 기록 모음(실패해도) · 크기 확인(5MB 밑 · 소리 0)
+        if: always()
+        run: |
+          mkdir -p "$W/out/logs"
+          for f in "$W"/data/manifest_*.json "$W/tts/tts.json" "$W/feat/features.json" "$W/negsel/plan.json" "$W/tts_run/parts.jsonl" "$W/train.json" "$W/export.json" "$W"/times/*.json assets/speech_embedding.tflite.info.json; do
+            [ -f "$f" ] && cp "$f" "$W/out/logs/" || true
+          done
+          find "$W/out" -type f \( -name '*.wav' -o -name '*.flac' -o -name '*.npy' -o -name '*.npz' \) -print -delete
+          du -sh "$W/out"; ls -la "$W/out" "$W/out/logs"
+          test "$(du -sk "$W/out" | cut -f1)" -lt 5000
+      - name: 결과 올림(artifact · 1일)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wake-train-${{ github.run_number }}
+          path: ${{ runner.temp }}/wake/out
+          retention-days: 1
+          if-no-files-found: warn

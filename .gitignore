@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+/assets/
+*.wav
+*.flac
+*.emb
+*.npy
+*.npz
+*.pt
+*.pth
+*.tflite

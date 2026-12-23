@@ -1,0 +1,78 @@
+{
+ "_풀이": "학습 길이 쓰는 자료 · 도구와 이용 조건(표 = LICENSES.md) · 소리 · 받은 자료는 artifact · 저장소 0.",
+ "data": [
+  {
+   "name": "Zeroth-Korean (SLR40)",
+   "use": "목소리 복제 참조(화자마다 3 ~ 8초 한 줄) · 한국어 negative",
+   "license": "CC BY 4.0",
+   "url": "https://www.openslr.org/40/",
+   "attribution": "Zeroth project (Lucas Jo · Wonkyum Lee) · Atlas Guide · Gridspace",
+   "mirrors": "openslr.trmal.net · openslr.elda.org · openslr.magicdatatech.com"
+  },
+  {
+   "name": "MUSAN (SLR17)",
+   "use": "negative(말 · 음악 · 잡음) · 양성 증강 배경(noise · music 배경 몫)",
+   "license": "CC BY 4.0(묶음) + 파일마다 LICENSE · NC/ND/SA 줄 붙은 파일은 지움",
+   "url": "https://www.openslr.org/17/",
+   "attribution": "David Snyder · Guoguo Chen · Daniel Povey, MUSAN (arXiv 1510.08484)",
+   "mirrors": "openslr.trmal.net · openslr.elda.org · openslr.magicdatatech.com"
+  },
+  {
+   "name": "RIRS_NOISES simulated_rirs (SLR28)",
+   "use": "울림 증강 · 평가(simulated_rirs small · medium · large room 만)",
+   "license": "Apache-2.0",
+   "url": "https://www.openslr.org/28/"
+  },
+  {
+   "name": "Google speech_embedding/1",
+   "use": "임베딩(make_embedding.py 가 받아 TFLite 로 바꿈)",
+   "license": "Apache-2.0",
+   "url": "https://tfhub.dev/google/speech_embedding/1"
+  }
+ ],
+ "tts": [
+  {
+   "name": "VoxCPM2 (OpenBMB)",
+   "use": "tts=voxcpm2",
+   "license": "Apache-2.0(코드 · 무게)",
+   "url": "https://github.com/OpenBMB/VoxCPM"
+  },
+  {
+   "name": "MeloTTS 한국어",
+   "use": "tts=melo · melo_ov 의 밑",
+   "license": "MIT(코드 · 무게)",
+   "url": "https://github.com/myshell-ai/MeloTTS"
+  },
+  {
+   "name": "kykim/bert-kor-base",
+   "use": "MeloTTS 한국어가 합성 때 스스로 받는 언어 모델",
+   "license": "Apache-2.0(저장소 LICENSE) · 상업 이용 조건은 그 저장소 README 를 볼 것",
+   "url": "https://github.com/kiyoungkim1/LMkor"
+  },
+  {
+   "name": "OpenVoice V2 tone color converter",
+   "use": "tts=melo_ov · 물표(watermark) 안 씀",
+   "license": "MIT(코드 · 무게)",
+   "url": "https://github.com/myshell-ai/OpenVoice",
+   "weights": "huggingface.co/myshell-ai/OpenVoiceV2 converter/ · base_speakers/ses/kr.pth · 커밋 f36e7edfe1684461a8343844af60babc2efbb727"
+  }
+ ],
+ "code": [
+  {
+   "name": "openWakeWord",
+   "use": "학습 구조 · 증강 · 학습 값을 옮김",
+   "license": "Apache-2.0",
+   "url": "https://github.com/dscripka/openWakeWord"
+  },
+  {
+   "name": "speechbrain reverberate",
+   "use": "울림 합성 방식을 numpy 로 옮김",
+   "license": "Apache-2.0",
+   "url": "https://github.com/speechbrain/speechbrain"
+  }
+ ],
+ "not_used": [
+  "openWakeWord 사전 학습 모델 · ACAV100M 특징(CC BY-NC-SA)",
+  "RIRS_NOISES real_rirs_isotropic_noises(원 출처 셋)"
+ ]
+}
