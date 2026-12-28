@@ -134,12 +134,13 @@ def main():
                'fa_goal_per_h': FA_GOAL, 'lowest_threshold_under_goal': pick, 'fine_table': fine,
                'note': 'miss = 놓침 비율 · adv_wake = 헷갈릴 말에 깬 비율 · fa_frames = 문턱 넘은 80ms 창 수/시간(openWakeWord 식) · fa_events = 1초 안 덩이 = 깸 횟수/시간'}
     save_json(os.path.join(out, 'eval.json'), ev_info)
+    pk = [c for c in clip_max if '_pk_' in c]
     # 사람이 읽는 표 — 첫 표 = 조용 · SNR · 둘째 표 = 작은 · 먼 소리(있을 때만)
     base = lambda c, pre: c[len(pre):] in BASE_SETS  # noqa: E731
     cols = ['threshold'] + [c for c in rows[0] if c.startswith('miss_') and base(c, 'miss_')] + ['fa_events_per_h', 'fa_frames_per_h'] + \
         [c for c in rows[0] if c.startswith('adv_wake_') and base(c, 'adv_wake_')] + [c for c in rows[0] if c.startswith('fa_events_per_h_')]
-    cols2 = ['threshold'] + [c for c in rows[0] if c.startswith('miss_') and not base(c, 'miss_')] + ['fa_events_per_h'] + \
-        [c for c in rows[0] if c.startswith('adv_wake_') and not base(c, 'adv_wake_')]
+    cols2 = ['threshold'] + [c for c in rows[0] if c.startswith('miss_') and not base(c, 'miss_') and '_pk_' not in c] + ['fa_events_per_h'] + \
+        [c for c in rows[0] if c.startswith('adv_wake_') and not base(c, 'adv_wake_') and '_pk_' not in c]
     md = ['| ' + ' | '.join(cols) + ' |', '|' + '---|' * len(cols)]
     for r in rows:
         md.append('| ' + ' | '.join(str(r[c]) for c in cols) + ' |')
@@ -148,6 +149,12 @@ def main():
                '| ' + ' | '.join(cols2) + ' |', '|' + '---|' * len(cols2)]
         for r in rows:
             md.append('| ' + ' | '.join(str(r[c]) for c in cols2) + ' |')
+    if pk:
+        sets = [c[len('pos_test_'):] for c in pk if c.startswith('pos_test_')]
+        md += ['', '주머니 소리(천에 막힘 + 옷 스침 · 놓침 / 헷갈릴 말 깸 · 가만히 · 천천히 · 빨리 × 가까이 · 가운데 · 멀리 · pocket.py)', '',
+               '| threshold | ' + ' | '.join(s[len('pk_'):] for s in sets) + ' |', '|' + '---|' * (len(sets) + 1)]
+        for r in rows:
+            md.append('| %s | ' % r['threshold'] + ' | '.join('%s / %s' % (r['miss_' + s], r['adv_wake_' + s]) for s in sets) + ' |')
     if pick:
         goal = '**헛깸 %.1f회/시간 밑 가장 낮은 문턱 = %s** · 그때 헛깸 %s회/시간 · 놓침 조용 %s · 10dB %s · 5dB %s · 0dB %s · 헷갈릴 말 깸 조용 %s · 0dB %s' % (
             FA_GOAL, pick['threshold'], pick['fa_events_per_h'], pick.get('miss_clean'), pick.get('miss_10dB'), pick.get('miss_5dB'), pick.get('miss_0dB'),

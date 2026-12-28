@@ -100,7 +100,7 @@ class Batches:
             x = d[self.at[k]:self.at[k] + n]
             self.at[k] += len(x)
             X.append(x)
-            y += [1.0 if k == 'positive' else 0.0] * len(x)
+            y += [1.0 if k.startswith('positive') else 0.0] * len(x)
         return torch.from_numpy(np.concatenate(X)), torch.tensor(y)
 
 
@@ -132,7 +132,7 @@ class Miner:
 
 
 class Trainer:
-    def __init__(self, model, val_pos, val_neg, fp_windows, fp_hours, chunk=8192):
+    def __init__(self, model, val_pos, val_neg, fp_windows, fp_hours, chunk=8192, pocket=None, fa_goal=0.5, adv_goal=1.0):
         self.model = model
         self.opt = torch.optim.Adam(model.parameters(), lr=1e-4)
         self.hist = {'loss': [], 'val_accuracy': [], 'val_recall': [], 'val_n_fp': [], 'val_fp_per_hr': []}
@@ -141,6 +141,8 @@ class Trainer:
         self.best_val_fp = 1000
         self.X_val = torch.from_numpy(np.concatenate([val_pos, val_neg]))
         self.y_val = torch.cat([torch.ones(len(val_pos)), torch.zeros(len(val_neg))])
+        self.pocket = None if pocket is None else tuple(torch.from_numpy(v) for v in pocket)  # (양성, 헷갈릴 말) 주머니 벌
+        self.fa_goal, self.adv_goal = fa_goal, adv_goal
         self.fp_windows = fp_windows
         self.fp_hours = max(fp_hours, 1e-6)
         self.chunk = chunk
@@ -153,18 +155,31 @@ class Trainer:
                 n += int((p >= 0.5).sum())  # :100 fp = (y - pred <= -0.5) · y = 0
         return n
 
-    def recall_at_fa(self, model, fa_per_h=0.5):
-        """검증 negative 에서 헛깬 창이 fa_per_h 밑이 되는 가장 낮은 문턱 → 그 문턱에서 검증 양성 recall(문턱에 안 매인 잣대)."""
+    def recall_at_fa(self, model):
+        """검증 negative 에서 헛깬 창이 fa_goal/시간 밑 + 헷갈릴 말 깸이 adv_goal 밑이 되는 가장 낮은 문턱 → 그 문턱에서 검증 양성 recall(문턱에 안 매인 잣대).
+        주머니 벌이 있으면 recall = 맨 소리 · 주머니 반반(한쪽만 좋아진 판을 안 고르게)."""
         sc = []
         with torch.no_grad():
             for i in range(0, len(self.fp_windows), self.chunk):
                 sc.append(model(torch.from_numpy(self.fp_windows[i:i + self.chunk])).squeeze(-1).numpy())
             pp = model(self.X_val[self.y_val == 1]).squeeze(-1).numpy()
+            av = [model(self.X_val[self.y_val == 0]).squeeze(-1).numpy()]
+            pq = None
+            if self.pocket is not None:
+                pq = model(self.pocket[0]).squeeze(-1).numpy()
+                av.append(model(self.pocket[1]).squeeze(-1).numpy())
+        av = np.sort(np.concatenate(av))[::-1]
         sc = np.sort(np.concatenate(sc))[::-1] if sc else np.zeros(1, np.float32)
-        k = min(len(sc) - 1, int(fa_per_h * self.fp_hours))
+        k = min(len(sc) - 1, int(self.fa_goal * self.fp_hours))
         # 문턱 바닥 0.1 = 점수가 다 0 근처로 굳은(무너진) 벌이 뽑히지 않게
         thr = max(float(sc[k]) + 1e-6, 0.1)
-        return float((pp > thr).mean()) if len(pp) else 0.0, thr
+        if len(av) and self.adv_goal < 1:
+            thr = max(thr, float(av[min(len(av) - 1, int(self.adv_goal * len(av)))]) + 1e-6)
+        if not len(pp):
+            return 0.0, thr
+        r = float((pp > thr).mean())
+        self.parts = (r, float((pq > thr).mean()) if pq is not None and len(pq) else None)
+        return (r if self.parts[1] is None else (r + self.parts[1]) / 2), thr
 
     def validate(self, step):
         m = self.model
@@ -284,6 +299,9 @@ def main():
     ap.add_argument('--hard-max', type=int, default=20000)
     ap.add_argument('--hard-n', type=int, default=128, help='걸음마다 묶음에 넣는 hard negative 수')
     ap.add_argument('--variants', default='0:1,300:1,100:1,30:1,100:0,30:0', help='무게:hard(0 = --max-negative-weight) 쉼표로 여러 벌')
+    ap.add_argument('--fa-goal', type=float, default=0.25, help='고르는 잣대: 검증 negative 헛깬 창/시간')
+    ap.add_argument('--adv-goal', type=float, default=0.08, help='고르는 잣대: 검증 헷갈릴 말 깸 비율(1 = 안 봄)')
+    ap.add_argument('--calibrate', type=int, default=1, help='1 = 고른 문턱이 0.5 보다 높으면 그 문턱이 0.5 가 되게 마지막 층 치우침을 옮김(점수 차례는 그대로)')
     ap.add_argument('--double', type=int, default=0, help='1 = 2 · 3차에 negative 무게 ×2(openWakeWord 원 동작 · 무너지기 쉬움)')
     ap.add_argument('--hard-at', default='0.5,0.75', help='1차 걸음 중 뽑는 자리(비율) — 2 · 3차 들머리는 늘 뽑음')
     a = ap.parse_args()
@@ -297,6 +315,10 @@ def main():
     vpos, vadv, vneg = ld('pos_val'), ld('adv_val'), ld('neg_val')
     from common import load_json
     fj = load_json(os.path.join(feat, 'features.json'), {})
+    pk = None
+    if os.path.exists(os.path.join(feat, 'pos_train_pocket.npy')):
+        pk = {k: ld(k + '_pocket') for k in ('pos_train', 'adv_train', 'pos_val', 'adv_val')}
+        say('주머니 벌', {k: v.shape for k, v in pk.items()})
     fp_hours = fj.get('neg_val', {}).get('hours', 0) or (len(vneg) * 0.08 / 3600)
     say('학습 자료', 'pos', pos.shape, 'adv', adv.shape, 'neg', neg.shape, '검증 pos', vpos.shape, 'adv', vadv.shape, 'fp 창', vneg.shape, fp_hours, '시간')
     hard_at = tuple(float(v) for v in a.hard_at.split(',') if v)
@@ -313,20 +335,31 @@ def main():
     for vi, (w, h) in enumerate(variants):
         torch.manual_seed(a.seed)
         model = Net((N_FRAMES, DIM), a.layer_dim, 1)
-        t = Trainer(model, vpos, vadv, vneg, fp_hours)
-        batches = Batches({'general': neg, 'adversarial_negative': adv, 'positive': pos}, {'general': 1024, 'adversarial_negative': 50, 'positive': 50}, a.seed)
+        t = Trainer(model, vpos, vadv, vneg, fp_hours, pocket=(pk['pos_val'], pk['adv_val']) if pk else None, fa_goal=a.fa_goal, adv_goal=a.adv_goal)
+        sets, n_per = {'general': neg, 'adversarial_negative': adv, 'positive': pos}, {'general': 1024, 'adversarial_negative': 50, 'positive': 50}
+        if pk:  # 맨 소리 50 : 50 은 그대로 두고 주머니 벌을 덧붙임(맨 소리 몫이 줄지 않게)
+            sets.update(adversarial_pocket=pk['adv_train'], positive_pocket=pk['pos_train'])
+            n_per.update(adversarial_pocket=30, positive_pocket=30)
+        batches = Batches(sets, n_per, a.seed)
         mi = Miner(np.load(sp, mmap_mode='r'), np.load(os.path.join(feat, 'neg_train_starts.npy')), a.hard_thr, a.hard_max) if h else None
         b, n, m2 = t.auto_train(batches, a.steps, w, a.target_fp_per_hour, mi, hard_at, a.hard_n, bool(a.double))
         b.eval()
         ra, thr = t.recall_at_fa(b)
-        row = {'max_negative_weight': w, 'hard_neg': bool(h), 'recall_at_fa_val': round(ra, 4), 'thr_val': round(thr, 5), 'averaged': n,
+        row = {'recall_bare_pocket': [None if v is None else round(v, 4) for v in t.parts], 'max_negative_weight': w, 'hard_neg': bool(h), 'recall_at_fa_val': round(ra, 4), 'thr_val': round(thr, 5), 'averaged': n,
                'hard_rounds': mi.log if mi else []}
         tried.append(row)
         say('벌', vi, row)
         if best is None or ra > best_ra:
+            best_thr = thr
             best, best_ra, tr, miner, n_avg, mnw = b, ra, t, mi, n, m2
         t.ckpts = []
     best.eval()
+    moved = 0.0
+    if a.calibrate and 0.5 < best_thr < 1:
+        moved = float(np.log(best_thr / (1 - best_thr)))
+        with torch.no_grad():
+            best.last_layer.bias -= moved
+        say('문턱 %.4f → 0.5 로 옮김(치우침 -%.3f)' % (best_thr, moved))
     out = os.path.join(a.work, 'out')
     os.makedirs(out, exist_ok=True)
     torch.save(best.state_dict(), os.path.join(a.work, 'model.pt'))
@@ -346,7 +379,7 @@ def main():
     if collapsed:
         say('경고: 점수가 입력과 상관없이 같음(무너짐) — max_negative_weight 를 낮춰 다시 · 양성 수를 늘림')
     info = {'collapsed': collapsed, 'score_std_val': spread, 'steps': a.steps, 'total_steps': int(a.steps + 2 * int(a.steps / 10)), 'layer_dim': a.layer_dim, 'n_blocks': 1,
-            'params': int(sum(p.numel() for p in best.parameters())), 'averaged_checkpoints': n_avg, 'recall_at_fa_val': round(best_ra, 4), 'variants': tried, 'final_max_negative_weight': mnw,
+            'params': int(sum(p.numel() for p in best.parameters())), 'averaged_checkpoints': n_avg, 'recall_at_fa_val': round(best_ra, 4), 'thr_val': round(best_thr, 5), 'bias_moved': round(moved, 4), 'variants': tried, 'final_max_negative_weight': mnw,
             'fp_val_hours': round(fp_hours, 3), 'final_val': {k: v[-1] for k, v in tr.hist.items() if v and k != 'loss'},
             'train_counts': {'positive': int(len(pos)), 'adversarial_negative': int(len(adv)), 'general_negative_windows': int(len(neg))},
             'hard_negative': {'on': bool(miner), 'thr': a.hard_thr, 'max': a.hard_max, 'n_per_batch': a.hard_n, 'at': a.hard_at,

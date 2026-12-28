@@ -393,6 +393,25 @@ def main():
     finally:
         ev.Lite, sys.argv = old_lite, old_argv
 
+    # 8c) 주머니 소리 — 셈만
+    pk = fe.pocket
+    pr = np.random.default_rng(3)
+    tone = lambda f: np.sin(2 * np.pi * f * np.arange(RATE) / RATE).astype(np.float32)  # noqa: E731
+    lo, hi = (pk.rms(pk.muffle(tone(f), 1000.0)[2000:]) / pk.rms(tone(f)) for f in (300, 4000))
+    check(lo > 0.85 and hi < 0.1, '막힘 = 낮은 소리 그대로(%.2f) · 높은 소리 깎임(%.3f)' % (lo, hi))
+    check(all(abs(pk.rms(pk.rustle(5 * RATE, m, pr)) - 1) < 1e-3 for m in pk.MOTIONS), '스침 세기 1 로 맞춤')
+    tcl = [pk.train_clip(np.pad(x, (RATE, 0)), pr, None) for _ in range(20)]
+    lv = [20 * np.log10(pk.rms(v)) for v in tcl]
+    check(min(lv) > pk.LEVEL_DBFS[0] - 1 and max(lv) < pk.LEVEL_DBFS[1] + 1 and all(np.isfinite(v).all() for v in tcl), '주머니 벌 세기 %.0f ~ %.0f dBFS' % (min(lv), max(lv)))
+    ec = [pk.eval_clip(x, m, dd, np.random.default_rng(4), None) for _, m, dd in pk.EVAL_SETS]
+    check(len(ec) == 9 and all(len(v) == 3 * RATE and np.max(np.abs(v)) < 1 for v in ec), '주머니 평가 소리 9꼴 · 3초 · 안 깎임')
+    import fetch_cloth as fc_
+    pick_ = fc_.choose({'1': {'license': 'http://creativecommons.org/publicdomain/zero/1.0/', 'title': 'jacket rustle', 'tags': []},
+                        '2': {'license': 'http://creativecommons.org/licenses/by-nc/3.0/', 'title': 'jacket rustle', 'tags': []},
+                        '3': {'license': 'http://creativecommons.org/publicdomain/zero/1.0/', 'title': 'rustling leaves', 'tags': []},
+                        '4': {'license': 'http://creativecommons.org/publicdomain/zero/1.0/', 'title': 'x', 'tags': []}}, {'4': {'Walk_and_footsteps'}})
+    check(pick_ == {'1': 'cloth', '4': 'step'}, '옷 소리 고르기 = CC0 만 %s' % pick_)
+
     # 7) hard negative — torch 따위가 있는 곳만(features → train 짧게)
     try:
         import importlib.util as iu
@@ -402,17 +421,20 @@ def main():
     from common import EMBED_TFLITE
     heavy = heavy and os.path.exists(EMBED_TFLITE)
     if heavy and t:
-        rc = run(py + [os.path.join(HERE, 'features.py'), '--work', work, '--jobs', '2', '--neg-hours', '0.02', '--eval-hours', '0.01'])
+        rc = run(py + [os.path.join(HERE, 'features.py'), '--work', work, '--jobs', '2', '--neg-hours', '0.02', '--eval-hours', '0.01',
+                       '--pocket-eval-hours', '0.02'])
         check(rc == 0, 'features rc=0')
         fj = load(os.path.join(work, 'feat', 'features.json')) if rc == 0 else {}
         check(fj.get('bg_overlap') == 0 and os.path.exists(os.path.join(work, 'feat', 'neg_train_stream.npy')), 'features: 배경 안 겹침 · 이어진 임베딩 남김')
         tc = np.load(os.path.join(work, 'feat', 'test_clips.npz')) if rc == 0 else None
-        want = {'%s_%s' % (g_, n_) for g_ in ('pos_test', 'adv_test') for n_, *_ in fe.EVAL_SETS}
+        want = {'%s_%s' % (g_, n_) for g_ in ('pos_test', 'adv_test') for n_, *_ in fe.EVAL_SETS + fe.pocket.EVAL_SETS}
         check(tc is not None and set(tc.files) == want, '평가 묶음 %d개(작은 · 먼 소리 들어감)' % len(want))
         bt = fj.get('aug', {}).get('batches', {})
         nb = sum(v.get('batches', 0) for v in bt.values())
         check(nb > 0 and sum(v.get('reverb', 0) for v in bt.values()) > 0 and sum(v.get('far', 0) for v in bt.values()) > 0
               and fj['aug']['level_db'] == list(fe.neg_select.LEVEL_DB), '학습 증강 울림 · 먼 말 실제로 걺 %s' % bt)
+        check(fj.get('pos_train_pocket') == 2 * fj.get('pos_train', -1) and fj.get('neg_train', {}).get('by_source', {}).get('pocket_rustle', {}).get('windows', 0) > 0,
+              '주머니 벌 · 주머니 negative 들어감 %s' % fj.get('pocket_neg'))
         for on in ('1', '0'):
             rc = run(py + [os.path.join(HERE, 'train.py'), '--work', work, '--steps', '200', '--hard-neg', on, '--hard-thr', '0.0', '--hard-max', '500'])
             tj = load(os.path.join(work, 'train.json')) if rc == 0 else {}

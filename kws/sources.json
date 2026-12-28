@@ -24,6 +24,14 @@
    "url": "https://www.openslr.org/28/"
   },
   {
+   "name": "FSD50K(옷 스침 · 발소리 · CC0 로 적힌 소리만)",
+   "use": "주머니 소리 증강 · negative · 평가",
+   "license": "소리 = CC0 1.0 · 묶음 = CC BY 4.0",
+   "url": "https://huggingface.co/datasets/Fhrozen/FSD50k",
+   "attribution": "Fonseca · Favory · Pons · Font · Serra, FSD50K (arXiv 2010.00475)",
+   "mirrors": "huggingface.co/datasets/Fhrozen/FSD50k"
+  },
+  {
    "name": "Google speech_embedding/1",
    "use": "임베딩(make_embedding.py 가 받아 TFLite 로 바꿈)",
    "license": "Apache-2.0",

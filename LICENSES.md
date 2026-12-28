@@ -9,6 +9,7 @@
 | Zeroth-Korean (SLR40) | 참조 목소리 · 한국어 negative | CC BY 4.0 | https://www.openslr.org/40/ License 칸 |
 | MUSAN (SLR17) | negative · 증강 배경 | CC BY 4.0(묶음) · 파일마다 LICENSE 따로 = 대본이 읽어 NC · ND · SA 붙은 파일을 지움 | https://www.openslr.org/17/ License 칸 |
 | RIRS_NOISES 가운데 simulated_rirs (SLR28) | 울림 증강 · 평가 | Apache 2.0 | https://www.openslr.org/28/ License 칸 |
+| FSD50K 가운데 소리마다 CC0 로 적힌 옷 스침 · 발소리만 | 주머니 소리 증강 · negative · 평가 | 고른 소리 = CC0 1.0(대본이 소리마다 적힌 줄을 읽어 거름) · 묶음 = CC BY 4.0 | https://huggingface.co/datasets/Fhrozen/FSD50k/blob/main/LICENSE-DATASET.md(2026-12-28 읽음 · 원 배포 = Zenodo 4060432 · 받는 판 고정) |
 | Google speech_embedding/1 | 임베딩 | Apache-2.0 — openWakeWord README 가 그렇게 적음. 모델 쪽(Kaggle) License 칸 = 확인 못 함 · TF Hub 문서 파일에는 라이선스 줄이 없음 | https://raw.githubusercontent.com/dscripka/openWakeWord/368c037/README.md · https://www.kaggle.com/models/google/speech-embedding · https://raw.githubusercontent.com/tensorflow/tfhub.dev/master/assets/docs/google/models/speech_embedding/1.md |
 | MeloTTS 한국어(tts=melo · melo_ov) | 합성 | MIT(코드 · 무게) · 한국어 학습 자료의 출처 = 확인 못 함 | https://github.com/myshell-ai/MeloTTS/blob/209145371cff8fc3bd60d7be902ea69cbdb7965a/LICENSE · https://huggingface.co/myshell-ai/MeloTTS-Korean |
 | kykim/bert-kor-base(MeloTTS 한국어가 스스로 받음) | 합성 | Apache-2.0(저장소 LICENSE) · 상업 이용 조건은 그 저장소 README 를 볼 것 | https://github.com/kiyoungkim1/LMkor(LICENSE · README) · https://huggingface.co/kykim/bert-kor-base |
@@ -18,6 +19,7 @@
 출처 표시(CC BY 4.0)
 - Zeroth-Korean — Zeroth project, Lucas Jo(Atlas Guide Inc.) · Wonkyum Lee(Gridspace Inc.). https://www.openslr.org/40/ · 문장을 골라 자르고 16kHz 로 이어 붙여 씀.
 - MUSAN — David Snyder, Guoguo Chen, Daniel Povey, "MUSAN: A Music, Speech, and Noise Corpus", arXiv:1510.08484. https://www.openslr.org/17/ · 파일 가운데만 잘라 크기 · 빠르기를 바꾸고 섞어 씀.
+- FSD50K — Eduardo Fonseca, Xavier Favory, Jordi Pons, Frederic Font, Xavier Serra, "FSD50K: an Open Dataset of Human-Labeled Sound Events", arXiv:2010.00475. https://huggingface.co/datasets/Fhrozen/FSD50k · CC0 소리만 골라 16kHz 로 바꾸고 크기를 바꿔 섞어 씀.
 - CC BY 4.0 전문: https://creativecommons.org/licenses/by/4.0/legalcode
 
 ## 다른 저장소 코드에서 옮긴 곳

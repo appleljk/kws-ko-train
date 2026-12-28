@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import (CLIP_LEN, DIM, EVAL_LEN, N_FRAMES, RATE, Clock, embed_dir, frames_for, read_wav, save_json,  # noqa: E402
                     say, sysline, wav_list, windows, write_wav)
 import neg_select  # noqa: E402
+import pocket  # noqa: E402
 
 REVERB_P = 0.7            # 학습 증강 울림 확률(묶음마다 · openWakeWord 0.5)
 FAR_P = 0.5               # 울림 건 묶음 가운데 「먼 말」(큰 방 + 곧은 소리 줄임)
@@ -176,6 +177,31 @@ def aug_set(work, src, bg, rir, rounds, rng, jobs, stats=None):
     return clips_to_feat(work, os.path.basename(src), arrays, jobs, N_FRAMES)
 
 
+def pocket_set(work, src, split, bg, rir, rounds, rng, jobs):
+    """같은 합성 소리의 주머니 벌 — 높낮이 흔듦(±2 반음 · p0.4) · 울림 p0.4 · 바깥 잡음 p0.3 → 막힘 + 스침(pocket.train_clip)."""
+    from fractions import Fraction
+    from scipy.signal import resample_poly
+    cloth = pocket.Cloth(work, split)
+    cache, arrays = {}, []
+    for p in wav_list(src) * rounds:
+        x = read_wav(p)
+        if rng.random() < 0.4:
+            f = Fraction(2 ** (float(rng.uniform(-2, 2)) / 12)).limit_denominator(20)
+            x = resample_poly(x, f.denominator, f.numerator).astype(np.float32) if f != 1 else x
+        x = fixed_size(x, CLIP_LEN, rng)
+        if rir and rng.random() < 0.4:
+            rp = rir[int(rng.integers(len(rir)))]
+            x = reverberate(x, cache.setdefault(rp, read_wav(rp)))[0]
+        b = None
+        if bg and rng.random() < 0.3:
+            y = read_wav(bg[int(rng.integers(len(bg)))])
+            y = np.tile(y, CLIP_LEN // max(1, len(y)) + 2)
+            o = int(rng.integers(0, len(y) - CLIP_LEN + 1))
+            b = y[o:o + CLIP_LEN]
+        arrays.append(pocket.train_clip(x, rng, cloth, b))
+    return clips_to_feat(work, os.path.basename(src) + '_pocket', arrays, jobs, N_FRAMES)
+
+
 def streams(work, name, paths, jobs):
     """긴 소리들 → 파일마다 이어진 임베딩 [T, 96]."""
     wd = tmpdir(work, name + '_wav')
@@ -189,9 +215,9 @@ def streams(work, name, paths, jobs):
 
 
 def neg_paths(work, split):
-    """neg_select 가 고른 몫(negsel/<몫>/<갈래>)."""
+    """neg_select 가 고른 몫 + 주머니 negative(negsel/<몫>/<갈래>)."""
     d = os.path.join(work, 'negsel', split)
-    return {src: wav_list(os.path.join(d, src)) for src in neg_select.SRCS}
+    return {src: wav_list(os.path.join(d, src)) for src in neg_select.SRCS + pocket.SRCS}
 
 
 def eval_clip(x, bg_paths, rir_paths, snr, rng, cache, gain_db=0.0, far_rirs=None, far_cut_db=EVAL_FAR_CUT_DB):
@@ -237,6 +263,9 @@ def main():
     ap.add_argument('--eval-hours', type=float, default=4.0, help='평가 negative 시간(있는 만큼)')
     ap.add_argument('--mix', default=neg_select.MIX_TRAIN)
     ap.add_argument('--aug-max', type=float, default=3.0, help='모자란 음악 · 잡음을 진짜의 몇 배까지 변형으로 늘림(1 = 안 늘림)')
+    ap.add_argument('--pocket-rounds', type=int, default=2, help='주머니 벌 — 합성 소리 하나에 몇 번(0 = 끔 · 맨 소리 벌은 그대로)')
+    ap.add_argument('--pocket-neg', default='0.10,0.15', help='주머니 negative 몫(학습 · 검증 negative 시간의 배수) = 스침만,막힌 말 · 음악')
+    ap.add_argument('--pocket-eval-hours', type=float, default=1.0, help='평가 주머니 negative 시간(두 갈래 각각)')
     a = ap.parse_args()
     clk = Clock(a.work, 'features')
     rng = np.random.default_rng(a.seed)
@@ -248,6 +277,13 @@ def main():
     os.makedirs(feat, exist_ok=True)
     data = os.path.join(W, 'data')
     plan = neg_select.select(W, a.neg_hours, a.eval_hours, a.mix, aug_max=a.aug_max)
+    pk = {}
+    if a.pocket_rounds:
+        share = [float(v) for v in a.pocket_neg.split(',')]
+        for sp, h in (('train', a.neg_hours), ('val', a.neg_hours / 7), ('test', None)):
+            srcs = [p for v in neg_paths(W, sp).values() for p in v]
+            pk[sp] = pocket.negatives(W, sp, dict(zip(pocket.SRCS, [a.pocket_eval_hours] * 2 if h is None else [h * v for v in share])), srcs, a.seed)
+            say('주머니 negative', sp, pk[sp])
     bg = {'bg': neg_select.bg_paths(W)[0], 'test': neg_select.bg_paths(W, 'test')[0]}
     rir = {sp: wav_list(os.path.join(data, 'rir', sp)) for sp in ('train', 'test')}
     info = {'bg_files': {k: len(v) for k, v in bg.items()}, 'rir_files': {k: len(v) for k, v in rir.items()}, 'rounds': a.rounds,
@@ -255,7 +291,7 @@ def main():
             'aug': {'level_db': list(neg_select.LEVEL_DB), 'reverb_p': REVERB_P, 'far_p': FAR_P, 'far_cut_db': list(FAR_CUT_DB),
                     'neg_level_db': plan.get('level_db'), 'neg_reverb_p': plan.get('neg_reverb_p'), 'batches': {}},
             'eval_sets': [{'name': n, 'snr': snr, 'gain_db': gdb, 'far': far} for n, snr, gdb, far in EVAL_SETS], 'eval_far_cut_db': EVAL_FAR_CUT_DB,
-            'neg_plan': plan['splits'], 'bg': plan['bg'], 'bg_overlap': plan['bg_overlap']}
+            'pocket_neg': pk, 'neg_plan': plan['splits'], 'bg': plan['bg'], 'bg_overlap': plan['bg_overlap']}
     # 1) 합성 소리 증강 → [N, 16, 96] — 배경 = 배경 몫(학습 · 검증 양성 둘 다 · negative 와 안 겹침)
     for grp, sp_bg, sp_rir in (('pos_train', 'bg', 'train'), ('adv_train', 'bg', 'train'), ('pos_val', 'bg', 'train'), ('adv_val', 'bg', 'train')):
         src = os.path.join(W, 'tts', grp)
@@ -265,6 +301,11 @@ def main():
         info[grp] = int(f.shape[0])
         info['aug']['batches'][grp] = st_
         say(grp, f.shape, st_)
+        if a.pocket_rounds:
+            f = pocket_set(W, src, 'val' if grp.endswith('val') else 'train', bg[sp_bg], rir[sp_rir], a.pocket_rounds if grp.endswith('train') else 1, rng, a.jobs)
+            np.save(os.path.join(feat, grp + '_pocket.npy'), f)
+            info[grp + '_pocket'] = int(f.shape[0])
+            say(grp, '주머니', f.shape)
     # 2) 일반 negative — 학습 = 8칸 겹친 창 · 검증 = 1칸 창(fp/시간) · 창은 npy memmap 에 바로(기억 = 이어진 임베딩 한 벌 + 창 쓰는 몫)
     for sp, stride in (('train', a.neg_stride), ('val', 1)):
         per = {}
@@ -313,6 +354,14 @@ def main():
             erng = np.random.default_rng([a.seed, gi, k])
             arr = [eval_clip(x, test_bg, rir['test'], snr, erng, cache, gain_db=gdb, far_rirs=far_test if far else None) for x in clips]
             tests['%s_%s' % (grp, b)] = clips_to_feat(W, '%s_%s' % (grp, b), arr, a.jobs, ev_frames)
+        if a.pocket_rounds:
+            cloth = pocket.Cloth(W, 'test')
+            for k, (b, motion, dist) in enumerate(pocket.EVAL_SETS):
+                erng = np.random.default_rng([a.seed, gi, 100 + k])
+                rr = rir['test'] or rir['train']
+                arr = [pocket.eval_clip(x, motion, dist, erng, cloth, cache.setdefault(rp, read_wav(rp)) if rp else None, reverberate)
+                       for x in clips for rp in [rr[int(erng.integers(len(rr)))] if rr else None]]
+                tests['%s_%s' % (grp, b)] = clips_to_feat(W, '%s_%s' % (grp, b), arr, a.jobs, ev_frames)
         info[grp] = len(clips)
     np.savez(os.path.join(feat, 'test_clips.npz'), **tests)
     st, starts, srcs, secs = [], [0], [], []
