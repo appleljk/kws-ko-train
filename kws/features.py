@@ -256,6 +256,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--work', required=True)
     ap.add_argument('--rounds', type=int, default=1)
+    ap.add_argument('--val-rounds', type=int, default=3, help='검증 소리마다 몇 번 꾸밈(고르는 잣대가 덜 흔들리게)')
     ap.add_argument('--neg-stride', type=int, default=8)
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 2)
     ap.add_argument('--seed', type=int, default=7)
@@ -296,13 +297,13 @@ def main():
     for grp, sp_bg, sp_rir in (('pos_train', 'bg', 'train'), ('adv_train', 'bg', 'train'), ('pos_val', 'bg', 'train'), ('adv_val', 'bg', 'train')):
         src = os.path.join(W, 'tts', grp)
         st_ = {}
-        f = aug_set(W, src, bg[sp_bg], rir[sp_rir], a.rounds if grp.endswith('train') else 1, rng, a.jobs, st_)
+        f = aug_set(W, src, bg[sp_bg], rir[sp_rir], a.rounds if grp.endswith('train') else a.val_rounds, rng, a.jobs, st_)
         np.save(os.path.join(feat, grp + '.npy'), f)
         info[grp] = int(f.shape[0])
         info['aug']['batches'][grp] = st_
         say(grp, f.shape, st_)
         if a.pocket_rounds:
-            f = pocket_set(W, src, 'val' if grp.endswith('val') else 'train', bg[sp_bg], rir[sp_rir], a.pocket_rounds if grp.endswith('train') else 1, rng, a.jobs)
+            f = pocket_set(W, src, 'val' if grp.endswith('val') else 'train', bg[sp_bg], rir[sp_rir], a.pocket_rounds if grp.endswith('train') else a.val_rounds, rng, a.jobs)
             np.save(os.path.join(feat, grp + '_pocket.npy'), f)
             info[grp + '_pocket'] = int(f.shape[0])
             say(grp, '주머니', f.shape)

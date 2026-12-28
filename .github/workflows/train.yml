@@ -54,6 +54,10 @@ on:
         type: choice
         options: ['on', 'off']
         default: 'on'
+      rounds:
+        description: '맨 소리 벌 — 합성 소리마다 몇 번 다르게 꾸밈'
+        type: string
+        default: '1'
       pocket_rounds:
         description: '주머니 벌 — 합성 소리마다 몇 번(천에 막힘 + 옷 스침 · 0 = 끔)'
         type: string
@@ -209,7 +213,7 @@ jobs:
           du -sh "$W/data_cloth" || true
       - name: 증강 + 임베딩(speech_embedding.tflite)
         run: |
-          "$RUNNER_TEMP/vt/bin/python" kws/features.py --work "$W" --jobs "$(nproc)" --neg-hours "${{ inputs.neg_hours }}" --eval-hours "${{ inputs.eval_hours }}" --pocket-rounds "${{ inputs.pocket_rounds }}"
+          "$RUNNER_TEMP/vt/bin/python" kws/features.py --work "$W" --jobs "$(nproc)" --neg-hours "${{ inputs.neg_hours }}" --eval-hours "${{ inputs.eval_hours }}" --rounds "${{ inputs.rounds }}" --pocket-rounds "${{ inputs.pocket_rounds }}"
           cat "$W/negsel/plan.json"; free -m; df -h /
       - name: 학습(openWakeWord auto_train 꼴)
         run: |
@@ -232,7 +236,7 @@ jobs:
           for f in "$W"/data/manifest_*.json "$W/tts/tts.json" "$W/feat/features.json" "$W/negsel/plan.json" "$W/tts_run/parts.jsonl" "$W/train.json" "$W/export.json" "$W"/times/*.json assets/speech_embedding.tflite.info.json; do
             [ -f "$f" ] && cp "$f" "$W/out/logs/" || true
           done
-          find "$W/out" -type f \( -name '*.wav' -o -name '*.flac' -o -name '*.npy' -o -name '*.npz' \) -print -delete
+          find "$W/out" -type f \( -name '*.wav' -o -name '*.flac' -o -name '*.npy' -o -name '*.npz' \) ! -name variants.npz -print -delete
           du -sh "$W/out"; ls -la "$W/out" "$W/out/logs"
           test "$(du -sk "$W/out" | cut -f1)" -lt 5000
       - name: 결과 올림(artifact · 1일)

@@ -132,8 +132,9 @@ class Miner:
 
 
 class Trainer:
-    def __init__(self, model, val_pos, val_neg, fp_windows, fp_hours, chunk=8192, pocket=None, fa_goal=0.5, adv_goal=1.0):
+    def __init__(self, model, val_pos, val_neg, fp_windows, fp_hours, chunk=8192, pocket=None, fa_goal=0.5, adv_goal=1.0, noise=None):
         self.model = model
+        self.noise = None if noise is None else torch.from_numpy(np.asarray(noise, np.float32))
         self.opt = torch.optim.Adam(model.parameters(), lr=1e-4)
         self.hist = {'loss': [], 'val_accuracy': [], 'val_recall': [], 'val_n_fp': [], 'val_fp_per_hr': []}
         self.best_models, self.best_scores = [], []
@@ -172,14 +173,21 @@ class Trainer:
         sc = np.sort(np.concatenate(sc))[::-1] if sc else np.zeros(1, np.float32)
         k = min(len(sc) - 1, int(self.fa_goal * self.fp_hours))
         # 문턱 바닥 0.1 = 점수가 다 0 근처로 굳은(무너진) 벌이 뽑히지 않게
-        thr = max(float(sc[k]) + 1e-6, 0.1)
-        if len(av) and self.adv_goal < 1:
-            thr = max(thr, float(av[min(len(av) - 1, int(self.adv_goal * len(av)))]) + 1e-6)
+        low = max(float(sc[k]) + 1e-6, 0.1 if self.adv_goal >= 1 else 0.01)
+
+        def at(goal):
+            return max(low, float(av[min(len(av) - 1, int(goal * len(av)))]) + 1e-6) if len(av) and goal < 1 else low
+
+        def rec(t):
+            r = float((pp > t).mean())
+            q = float((pq > t).mean()) if pq is not None and len(pq) else None
+            return r, q, r if q is None else (r + q) / 2
+        thr = at(self.adv_goal)
         if not len(pp):
             return 0.0, thr
-        r = float((pp > thr).mean())
-        self.parts = (r, float((pq > thr).mean()) if pq is not None and len(pq) else None)
-        return (r if self.parts[1] is None else (r + self.parts[1]) / 2), thr
+        self.parts = rec(thr)[:2]
+        # 고르는 점수 = 헷갈릴 말 목표의 반 · 그대로 · 한 배 반 세 자리 평균(문턱 한 자리에 안 흔들리게)
+        return float(np.mean([rec(at(self.adv_goal * f))[2] for f in ((0.5, 1.0, 1.5) if self.adv_goal < 1 else (1.0,))])), thr
 
     def validate(self, step):
         m = self.model
@@ -213,6 +221,8 @@ class Trainer:
             if step in hooks:
                 hooks[step](m)
             x, y = next(batches)
+            if self.noise is not None:  # 임베딩 흔듦 — 합성 목소리를 외우지 않게(칸 표준편차의 noise 배)
+                x = x + torch.randn_like(x) * self.noise
             for g in self.opt.param_groups:
                 g['lr'] = lr_at(step, warmup, hold, max_steps, lr)
             p = m(x).squeeze(-1)
@@ -298,10 +308,11 @@ def main():
     ap.add_argument('--hard-thr', type=float, default=0.5, help='이 점수 넘은 학습 negative 창 = 헛깬 창')
     ap.add_argument('--hard-max', type=int, default=20000)
     ap.add_argument('--hard-n', type=int, default=128, help='걸음마다 묶음에 넣는 hard negative 수')
-    ap.add_argument('--variants', default='0:1,300:1,100:1,30:1,100:0,30:0', help='무게:hard(0 = --max-negative-weight) 쉼표로 여러 벌')
+    ap.add_argument('--variants', default='0:1,300:1,100:1,30:1,10:1,300:1:0.3,100:1:0.3,30:1:0.3,10:1:0.3,100:1:0.6,30:1:0.6,30:0:0.3',
+                    help='무게:hard[:임베딩 흔듦](0 = --max-negative-weight) 쉼표로 여러 벌')
     ap.add_argument('--fa-goal', type=float, default=0.25, help='고르는 잣대: 검증 negative 헛깬 창/시간')
-    ap.add_argument('--adv-goal', type=float, default=0.08, help='고르는 잣대: 검증 헷갈릴 말 깸 비율(1 = 안 봄)')
-    ap.add_argument('--calibrate', type=int, default=1, help='1 = 고른 문턱이 0.5 보다 높으면 그 문턱이 0.5 가 되게 마지막 층 치우침을 옮김(점수 차례는 그대로)')
+    ap.add_argument('--adv-goal', type=float, default=0.12, help='고르는 잣대: 검증 헷갈릴 말 깸 비율(1 = 안 봄)')
+    ap.add_argument('--calibrate', type=int, default=1, help='1 = 고른 문턱이 0.5 가 되게(높든 낮든) 마지막 층 치우침을 옮김(점수 차례는 그대로)')
     ap.add_argument('--double', type=int, default=0, help='1 = 2 · 3차에 negative 무게 ×2(openWakeWord 원 동작 · 무너지기 쉬움)')
     ap.add_argument('--hard-at', default='0.5,0.75', help='1차 걸음 중 뽑는 자리(비율) — 2 · 3차 들머리는 늘 뽑음')
     a = ap.parse_args()
@@ -328,14 +339,17 @@ def main():
     # 여러 벌을 한 번에 돌려(한 벌 = 1 ~ 2분) 검증에서 「헛깸 목표 밑 recall」 가장 좋은 벌을 씀 — 시험 자료는 안 봄
     variants, tried = [], []
     for part in a.variants.split(','):
-        w, h = part.split(':')
-        variants.append((float(w) if float(w) > 0 else a.max_negative_weight, int(h) and a.hard_neg and os.path.exists(sp)))
+        w, h, z = (part.split(':') + ['0'])[:3]
+        variants.append((float(w) if float(w) > 0 else a.max_negative_weight, int(h) and a.hard_neg and os.path.exists(sp), float(z)))
+    dim_sd = neg[np.random.default_rng(a.seed).integers(0, len(neg), min(4000, len(neg)))].reshape(-1, DIM).std(0) if len(neg) else np.ones(DIM)
+    keep = {}
     best = tr = miner = None
     n_avg = mnw = 0
-    for vi, (w, h) in enumerate(variants):
+    for vi, (w, h, z) in enumerate(variants):
         torch.manual_seed(a.seed)
         model = Net((N_FRAMES, DIM), a.layer_dim, 1)
-        t = Trainer(model, vpos, vadv, vneg, fp_hours, pocket=(pk['pos_val'], pk['adv_val']) if pk else None, fa_goal=a.fa_goal, adv_goal=a.adv_goal)
+        t = Trainer(model, vpos, vadv, vneg, fp_hours, pocket=(pk['pos_val'], pk['adv_val']) if pk else None, fa_goal=a.fa_goal, adv_goal=a.adv_goal,
+                    noise=dim_sd * z if z else None)
         sets, n_per = {'general': neg, 'adversarial_negative': adv, 'positive': pos}, {'general': 1024, 'adversarial_negative': 50, 'positive': 50}
         if pk:  # 맨 소리 50 : 50 은 그대로 두고 주머니 벌을 덧붙임(맨 소리 몫이 줄지 않게)
             sets.update(adversarial_pocket=pk['adv_train'], positive_pocket=pk['pos_train'])
@@ -345,9 +359,10 @@ def main():
         b, n, m2 = t.auto_train(batches, a.steps, w, a.target_fp_per_hour, mi, hard_at, a.hard_n, bool(a.double))
         b.eval()
         ra, thr = t.recall_at_fa(b)
-        row = {'recall_bare_pocket': [None if v is None else round(v, 4) for v in t.parts], 'max_negative_weight': w, 'hard_neg': bool(h), 'recall_at_fa_val': round(ra, 4), 'thr_val': round(thr, 5), 'averaged': n,
+        row = {'recall_bare_pocket': [None if v is None else round(v, 4) for v in t.parts], 'max_negative_weight': w, 'hard_neg': bool(h), 'noise': z, 'recall_at_fa_val': round(ra, 4), 'thr_val': round(thr, 5), 'averaged': n,
                'hard_rounds': mi.log if mi else []}
         tried.append(row)
+        keep.update({'%d/%s' % (vi, k): v.detach().numpy().copy() for k, v in b.state_dict().items()})
         say('벌', vi, row)
         if best is None or ra > best_ra:
             best_thr = thr
@@ -355,13 +370,14 @@ def main():
         t.ckpts = []
     best.eval()
     moved = 0.0
-    if a.calibrate and 0.5 < best_thr < 1:
+    if a.calibrate and 0 < best_thr < 1:
         moved = float(np.log(best_thr / (1 - best_thr)))
         with torch.no_grad():
             best.last_layer.bias -= moved
-        say('문턱 %.4f → 0.5 로 옮김(치우침 -%.3f)' % (best_thr, moved))
+        say('문턱 %.4f → 0.5 로 옮김(치우침 %+.3f)' % (best_thr, -moved))
     out = os.path.join(a.work, 'out')
     os.makedirs(out, exist_ok=True)
+    np.savez(os.path.join(out, 'variants.npz'), **keep)  # 여러 벌의 무게(눈금 맞추기 앞) — 다른 평가 소리로 견줄 때
     torch.save(best.state_dict(), os.path.join(a.work, 'model.pt'))
     sd = {k: v.detach().numpy() for k, v in best.state_dict().items()}
     np.savez(os.path.join(a.work, 'weights.npz'), **sd)
