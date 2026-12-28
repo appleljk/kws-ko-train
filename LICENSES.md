@@ -14,6 +14,7 @@
 | MeloTTS 한국어(tts=melo · melo_ov) | 합성 | MIT(코드 · 무게) · 한국어 학습 자료의 출처 = 확인 못 함 | https://github.com/myshell-ai/MeloTTS/blob/209145371cff8fc3bd60d7be902ea69cbdb7965a/LICENSE · https://huggingface.co/myshell-ai/MeloTTS-Korean |
 | kykim/bert-kor-base(MeloTTS 한국어가 스스로 받음) | 합성 | Apache-2.0(저장소 LICENSE) · 상업 이용 조건은 그 저장소 README 를 볼 것 | https://github.com/kiyoungkim1/LMkor(LICENSE · README) · https://huggingface.co/kykim/bert-kor-base |
 | OpenVoice V2 tone color converter(tts=melo_ov) | 음색 바꿈 | MIT(코드 · 무게) | https://github.com/myshell-ai/OpenVoice/blob/main/LICENSE · https://huggingface.co/myshell-ai/OpenVoiceV2 |
+| eSpeak NG(espeakng-loader 0.2.4) | 둘째 합성기(도구로만 · 저장소에 안 담음) | GPL-3.0 | https://github.com/espeak-ng/espeak-ng/blob/master/COPYING |
 | VoxCPM2(tts=voxcpm2) | 합성 | Apache-2.0(코드 · 무게) | https://github.com/OpenBMB/VoxCPM/blob/main/LICENSE · https://huggingface.co/openbmb/VoxCPM2 |
 
 출처 표시(CC BY 4.0)

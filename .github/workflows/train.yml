@@ -58,6 +58,10 @@ on:
         description: '맨 소리 벌 — 합성 소리마다 몇 번 다르게 꾸밈'
         type: string
         default: '1'
+      extra_n:
+        description: '둘째 합성기(eSpeak NG)로 더할 부르는 말 수(헷갈릴 말도 같은 수 · 0 = 끔)'
+        type: string
+        default: '0'
       pocket_rounds:
         description: '주머니 벌 — 합성 소리마다 몇 번(천에 막힘 + 옷 스침 · 0 = 끔)'
         type: string
@@ -211,6 +215,11 @@ jobs:
         run: |
           "$RUNNER_TEMP/vt/bin/python" kws/fetch_cloth.py --work "$W" || echo "::warning::옷 소리 못 받음 — 셈으로 만든 스침만 씀"
           du -sh "$W/data_cloth" || true
+      - name: 둘째 합성기(eSpeak NG · 목소리 여럿)
+        if: ${{ inputs.extra_n != '0' }}
+        run: |
+          "$RUNNER_TEMP/vt/bin/pip" install -q 'espeakng-loader==0.2.4'
+          "$RUNNER_TEMP/vt/bin/python" kws/tts_extra.py --work "$W" --n "${{ inputs.extra_n }}"
       - name: 증강 + 임베딩(speech_embedding.tflite)
         run: |
           "$RUNNER_TEMP/vt/bin/python" kws/features.py --work "$W" --jobs "$(nproc)" --neg-hours "${{ inputs.neg_hours }}" --eval-hours "${{ inputs.eval_hours }}" --rounds "${{ inputs.rounds }}" --pocket-rounds "${{ inputs.pocket_rounds }}"

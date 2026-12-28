@@ -167,12 +167,17 @@ def level_stats(vals):
     return {'p10': round(float(np.percentile(v, 10)), 1), 'p50': round(float(np.percentile(v, 50)), 1), 'p90': round(float(np.percentile(v, 90)), 1)}
 
 
+def clips_of(src):
+    """합성 소리 = tts/<묶음> + 둘째 합성기 tts2/<묶음>(있으면)."""
+    return wav_list(src) + wav_list(os.path.join(os.path.dirname(os.path.dirname(src)), 'tts2', os.path.basename(src)))
+
+
 def aug_set(work, src, bg, rir, rounds, rng, jobs, stats=None):
-    paths = wav_list(src) * rounds
+    paths = clips_of(src) * rounds
     random.Random(len(paths)).shuffle(paths)
     arrays = [x for b in augment(paths, CLIP_LEN, bg, rir, rng, stats=stats) for x in b]
     if stats is not None:  # 소리 크기 분포(16비트 20ms RMS) — 합성 그대로 · 증강 뒤
-        stats['level16_raw'] = level_stats([level16(read_wav(p)) for p in wav_list(src)])
+        stats['level16_raw'] = level_stats([level16(read_wav(p)) for p in clips_of(src)])
         stats['level16_aug'] = level_stats([level16(x) for x in arrays])
     return clips_to_feat(work, os.path.basename(src), arrays, jobs, N_FRAMES)
 
@@ -183,7 +188,7 @@ def pocket_set(work, src, split, bg, rir, rounds, rng, jobs):
     from scipy.signal import resample_poly
     cloth = pocket.Cloth(work, split)
     cache, arrays = {}, []
-    for p in wav_list(src) * rounds:
+    for p in clips_of(src) * rounds:
         x = read_wav(p)
         if rng.random() < 0.4:
             f = Fraction(2 ** (float(rng.uniform(-2, 2)) / 12)).limit_denominator(20)

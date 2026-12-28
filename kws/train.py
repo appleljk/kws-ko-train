@@ -308,10 +308,10 @@ def main():
     ap.add_argument('--hard-thr', type=float, default=0.5, help='이 점수 넘은 학습 negative 창 = 헛깬 창')
     ap.add_argument('--hard-max', type=int, default=20000)
     ap.add_argument('--hard-n', type=int, default=128, help='걸음마다 묶음에 넣는 hard negative 수')
-    ap.add_argument('--variants', default='0:1,300:1,100:1,30:1,10:1,300:1:0.3,100:1:0.3,30:1:0.3,10:1:0.3,100:1:0.6,30:1:0.6,30:0:0.3',
+    ap.add_argument('--variants', default='100:1,30:1,10:1,3:1,100:1:0.3,30:1:0.3,10:1:0.3,3:1:0.3,100:1:0.6,30:1:0.6,10:1:0.6,3:1:0.6',
                     help='무게:hard[:임베딩 흔듦](0 = --max-negative-weight) 쉼표로 여러 벌')
     ap.add_argument('--fa-goal', type=float, default=0.25, help='고르는 잣대: 검증 negative 헛깬 창/시간')
-    ap.add_argument('--adv-goal', type=float, default=0.12, help='고르는 잣대: 검증 헷갈릴 말 깸 비율(1 = 안 봄)')
+    ap.add_argument('--adv-goal', type=float, default=0.08, help='고르는 잣대: 검증 헷갈릴 말 깸 비율(1 = 안 봄)')
     ap.add_argument('--calibrate', type=int, default=1, help='1 = 고른 문턱이 0.5 가 되게(높든 낮든) 마지막 층 치우침을 옮김(점수 차례는 그대로)')
     ap.add_argument('--double', type=int, default=0, help='1 = 2 · 3차에 negative 무게 ×2(openWakeWord 원 동작 · 무너지기 쉬움)')
     ap.add_argument('--hard-at', default='0.5,0.75', help='1차 걸음 중 뽑는 자리(비율) — 2 · 3차 들머리는 늘 뽑음')
